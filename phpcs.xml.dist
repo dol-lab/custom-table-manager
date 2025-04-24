@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<ruleset name="WordPress Coding Standards">
+    <description>A custom ruleset for WordPress projects.</description>
+
+    <!-- Include the WordPress ruleset -->
+    <rule ref="WordPress-Core"/>
+    <rule ref="WordPress-Docs"/>
+    <rule ref="WordPress-Extra"/>
+
+    <!-- Specify the directories to check -->
+    <file>./src</file>
+    <file>./tests</file>
+
+    <!-- Exclude vendor directory -->
+    <exclude-pattern>./vendor/*</exclude-pattern>
+
+    <!-- Show progress -->
+    <arg value="p"/>
+    <!-- Show sniff codes in reports -->
+    <arg value="s"/>
+
+    <!-- Set severity level -->
+    <arg name="severity" value="5"/>
+
+    <!-- Use colors in output -->
+    <arg name="colors"/>
+
+    <!-- Exclude WordPress file naming conventions to allow PSR-4 compatibility -->
+    <rule ref="WordPress.Files.FileName">
+        <exclude name="WordPress.Files.FileName.NotHyphenatedLowercase"/>
+        <exclude name="WordPress.Files.FileName.InvalidClassFileName"/>
+    </rule>
+</ruleset>

@@ -48,7 +48,10 @@ class SchemaManager {
 	 * @throws Exception If a non-configuration related error occurs during initialization.
 	 */
 	public function __construct( array $table_configs, \wpdb $wpdb, ?LoggerInterface $logger = null ) {
-		$this->logger = $logger ?? new LoggerErrorLog(); // Use LoggerErrorLog as default.
+		// Injected loggers receive raw PSR-3 records (message + context) untouched; per PSR-3,
+		// interpolation is the logger's job (wrap yours in InterpolatingLogger to opt in). Only
+		// the internal default is wrapped, so plain error_log output stays self-contained.
+		$this->logger = $logger ?? InterpolatingLogger::wrap( new LoggerErrorLog() );
 		$this->logger->info( 'Initializing Database Manager.', array( 'table_count' => count( $table_configs ) ) );
 
 		foreach ( $table_configs as $index => $config ) {
@@ -83,13 +86,19 @@ class SchemaManager {
 	}
 
 	/**
-	 * Sets or replaces the logger instance used by the manager.
+	 * Sets or replaces the logger instance used by the manager and all managed tables.
+	 *
+	 * The tables were constructed with the manager's initial logger, so they must be updated
+	 * too — otherwise per-table records (create/drop/update details) keep going to the old one.
 	 *
 	 * @param LoggerInterface $logger The PSR-3 logger instance to use.
 	 * @return void
 	 */
 	public function add_logger( LoggerInterface $logger ): void {
 		$this->logger = $logger;
+		foreach ( $this->tables as $table_object ) {
+			$table_object->set_logger( $logger );
+		}
 	}
 
 	/**

@@ -78,11 +78,17 @@ class LoggerErrorLog extends AbstractLogger {
 		$log_threshold_priority = $level_priority[ $this->log_level_threshold ] ?? $level_priority[ LogLevel::ERROR ];
 
 		if ( $current_level_priority >= $log_threshold_priority ) {
+			$encoded = '';
+			if ( ! empty( $context ) ) {
+				$json = Json::encode( $context );
+				// json_encode() returns false e.g. on non-UTF8 input; don't drop the context silently.
+				$encoded = false === $json ? '[unserializable context]' : $json;
+			}
 			$log_entry = sprintf(
 				'%s: %s %s',
 				strtoupper( $level ),
 				$message,
-				! empty( $context ) ? \wp_json_encode( $context ) : ''
+				$encoded
 			);
 			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 			error_log( trim( $log_entry ) );

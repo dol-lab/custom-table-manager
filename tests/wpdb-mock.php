@@ -51,6 +51,46 @@ if ( ! class_exists( 'wpdb' ) ) {
 }
 
 /**
+ * wpdb mock that records every query() call and reports success.
+ */
+if ( ! class_exists( 'RecordingWpdb' ) ) {
+	class RecordingWpdb extends wpdb {
+		public $queries = array();
+
+		public function query( $query ) {
+			$this->queries[] = $query;
+			return true;
+		}
+	}
+}
+
+/**
+ * wpdb mock whose queries fail with a last_error set.
+ * get_var() still returns null (inherited), so existence checks read as "check failed".
+ */
+if ( ! class_exists( 'FailingWpdb' ) ) {
+	class FailingWpdb extends wpdb {
+		public $last_error = 'boom';
+
+		public function query( $query ) {
+			return false;
+		}
+	}
+}
+
+/**
+ * Define ABSPATH pointing at the test fixtures, so DatabaseTable::execute_table_updates()
+ * can require its wp-admin/includes/upgrade.php stub.
+ */
+if ( ! function_exists( 'ctm_define_test_abspath' ) ) {
+	function ctm_define_test_abspath(): void {
+		if ( ! defined( 'ABSPATH' ) ) {
+			define( 'ABSPATH', __DIR__ . '/fixtures/' );
+		}
+	}
+}
+
+/**
  * Basic mock for the WordPress WP_Error class for testing purposes.
  */
 if ( ! class_exists( 'WP_Error' ) ) {

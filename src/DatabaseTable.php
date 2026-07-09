@@ -177,18 +177,16 @@ class DatabaseTable {
 				$this->logger->error( $error_msg, array( 'table' => $config['name'] ?? 'UNKNOWN' ) );
 				throw new TableConfigurationException( $error_msg );
 			}
-			foreach ( $config['updates'] as $version => $update_func ) {
-				if ( ! is_callable( $update_func ) ) {
-					if ( 'create' !== $update_func ) {
-						$error_msg = "Update for version '$version' is not callable (expected Closure or 'create').";
-						$this->logger->warning(
-							$error_msg,
-							array(
-								'table'   => $config['name'] ?? 'UNKNOWN',
-								'version' => $version,
-							)
-						);
-					}
+			foreach ( $config['updates'] as $version => $update ) {
+				if ( ! self::is_valid_update( $update ) ) {
+					$error_msg = "Update for version '$version' must be 'create', a non-empty SQL string, or an array of such strings.";
+					$this->logger->warning(
+						$error_msg,
+						array(
+							'table'   => $config['name'] ?? 'UNKNOWN',
+							'version' => $version,
+						)
+					);
 				}
 			}
 			$this->updates = $config['updates'];
@@ -203,6 +201,38 @@ class DatabaseTable {
 				'allow_create' => $this->allow_create,
 			)
 		);
+	}
+
+	/**
+	 * Sets or replaces the logger instance used by this table.
+	 *
+	 * @param LoggerInterface $logger The PSR-3 logger instance to use.
+	 * @return void
+	 */
+	public function set_logger( LoggerInterface $logger ): void {
+		$this->logger = $logger;
+	}
+
+	/**
+	 * Whether an 'updates' value is one execute_table_updates() can run: the 'create' keyword,
+	 * a non-empty SQL string, or an array of such strings (Closures are not supported).
+	 *
+	 * @param mixed $update The configured update value.
+	 * @return bool
+	 */
+	private static function is_valid_update( $update ): bool {
+		if ( is_string( $update ) && '' !== $update ) {
+			return true;
+		}
+		if ( is_array( $update ) && ! empty( $update ) ) {
+			foreach ( $update as $statement ) {
+				if ( ! is_string( $statement ) || '' === $statement ) {
+					return false;
+				}
+			}
+			return true;
+		}
+		return false;
 	}
 
 	/**

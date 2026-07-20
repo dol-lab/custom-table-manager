@@ -9,6 +9,9 @@
 			"email": "vitus.schuhwerk@gmail.com"
 		}
 	],
+	"support": {
+		"source": "https://github.com/dol-lab/custom-table-manager.git"
+	},
 	"require": {
 		"php": ">=8.0",
 		"psr/log": "^3.0"

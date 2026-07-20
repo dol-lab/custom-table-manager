@@ -75,6 +75,30 @@ class DatabaseTable {
 	public bool $allow_create = true;
 
 	/**
+	 * MySQL/MariaDB error numbers meaning "the schema is already in the state this
+	 * statement wanted to reach".
+	 *
+	 * An update run can be retried: a previous run may have died after applying some of a
+	 * version's statements but before the caller recorded the version as installed (a fatal
+	 * mid-run, or two requests racing into the same update). Re-running then hits these
+	 * errors on the already-applied statements. Treating them as failures makes the retry
+	 * fail forever, so the version can never be recorded and every subsequent request
+	 * retries and fails again.
+	 *
+	 * Only errors that are safe by *name* belong here: the object exists, or is already
+	 * gone. Anything describing a mismatch (wrong type, missing table) must still fail.
+	 *
+	 * @var array<int, string>
+	 */
+	public array $benign_update_errnos = array(
+		1050 => 'table already exists',
+		1060 => 'duplicate column name',
+		1061 => 'duplicate key name',
+		1091 => "can't DROP; column/key does not exist",
+		1826 => 'duplicate foreign key constraint name',
+	);
+
+	/**
 	 * Logger instance.
 	 *
 	 * @var LoggerInterface
@@ -507,11 +531,26 @@ class DatabaseTable {
 					$this->wpdb->suppress_errors( true );
 					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Update SQL is dynamic and provided by config.
 					$result = $this->wpdb->query( $sql );
+					// Read the driver errno straight after the query: any later call may run its own
+					// query and clobber it.
+					$errno = $this->last_errno();
 					$this->wpdb->suppress_errors( false );
 
 					if ( false === $result ) {
 						$last_error = $this->wpdb->last_error ? $this->wpdb->last_error : 'Unknown query error.';
-						$error_msg  = "Error executing update query for table '{$this->name}', version '{$version_number}': {$last_error}";
+
+						$benign = $this->benign_update_error( $errno, $last_error );
+						if ( null !== $benign ) {
+							// Already applied by an earlier (partial or concurrent) run. Not a failure:
+							// the schema is in the state this statement wanted, so keep going.
+							$this->logger->info(
+								"Skipping already-applied update query for table '{$this->name}', version '{$version_number}': {$benign}.",
+								$query_context
+							);
+							continue;
+						}
+
+						$error_msg = "Error executing update query for table '{$this->name}', version '{$version_number}': {$last_error}";
 						$this->logger->error( $error_msg, $query_context );
 						throw new TableOperationException( $error_msg );
 					} else {
@@ -530,6 +569,60 @@ class DatabaseTable {
 		}
 
 		$this->logger->info( "All table updates applied successfully for '{$this->name}'.", $context );
+	}
+
+	/**
+	 * The driver error number of the most recent query, or 0 if it cannot be determined.
+	 *
+	 * Wpdb keeps $dbh protected but proxies reads through __get(), so the mysqli handle is
+	 * reachable. Test doubles and non-mysqli setups have no handle; they get 0 and fall back
+	 * to message matching.
+	 *
+	 * @return int
+	 */
+	private function last_errno(): int {
+		$dbh = isset( $this->wpdb->dbh ) ? $this->wpdb->dbh : null;
+
+		// phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_errno -- Reading the driver errno; wpdb exposes no accessor for it.
+		return $dbh instanceof \mysqli ? (int) \mysqli_errno( $dbh ) : 0;
+	}
+
+	/**
+	 * Decide whether a failed update statement merely re-applied something already in place.
+	 *
+	 * Matches on the driver errno when available. The message fallback exists for setups where
+	 * the handle is unreachable; it is matched case-insensitively against the English server
+	 * messages, so a server running localised messages simply reports the error as fatal
+	 * rather than silently mis-classifying it.
+	 *
+	 * @param int    $errno      Driver error number, 0 if unknown.
+	 * @param string $last_error Error message reported by wpdb.
+	 * @return string|null Human-readable reason if benign, null if the error is fatal.
+	 */
+	private function benign_update_error( int $errno, string $last_error ): ?string {
+		if ( isset( $this->benign_update_errnos[ $errno ] ) ) {
+			return $this->benign_update_errnos[ $errno ];
+		}
+
+		if ( 0 !== $errno ) {
+			return null; // Errno known and not in the allowlist: a real failure.
+		}
+
+		$patterns = array(
+			1050 => '/already exists/i',
+			1060 => '/duplicate column name/i',
+			1061 => '/duplicate key name/i',
+			1091 => "/can't drop/i",
+			1826 => '/duplicate foreign key constraint name/i',
+		);
+
+		foreach ( $patterns as $code => $pattern ) {
+			if ( isset( $this->benign_update_errnos[ $code ] ) && preg_match( $pattern, $last_error ) ) {
+				return $this->benign_update_errnos[ $code ];
+			}
+		}
+
+		return null;
 	}
 
 	/**

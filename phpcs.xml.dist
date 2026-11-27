@@ -25,6 +25,11 @@
     <!-- Use colors in output -->
     <arg name="colors"/>
 
+    <!-- Exception messages are not output: the caller decides how to show them. -->
+    <rule ref="WordPress.Security.EscapeOutput">
+        <exclude name="WordPress.Security.EscapeOutput.ExceptionNotEscaped"/>
+    </rule>
+
     <!-- Exclude WordPress file naming conventions to allow PSR-4 compatibility -->
     <rule ref="WordPress.Files.FileName">
         <exclude name="WordPress.Files.FileName.NotHyphenatedLowercase"/>

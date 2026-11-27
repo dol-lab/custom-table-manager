@@ -34,6 +34,10 @@ if ( ! class_exists( 'wpdb' ) ) {
 			return null;
 		}
 
+		public function esc_like( $text ) {
+			return addcslashes( $text, '_%\\' );
+		}
+
 		public function _escape( $data ) {
 			// Basic escape simulation.
 			return str_replace( "'", "''", $data );
@@ -51,11 +55,25 @@ if ( ! class_exists( 'wpdb' ) ) {
 }
 
 /**
- * wpdb mock that records every query() call and reports success.
+ * wpdb mock that records every query() and get_var() call, reports success and a missing table.
  */
 if ( ! class_exists( 'RecordingWpdb' ) ) {
 	class RecordingWpdb extends wpdb {
 		public $queries = array();
+
+		/** @var string[] The queries get_var() saw. */
+		public $reads = array();
+
+		/**
+		 * Record the query.
+		 *
+		 * @param string|null $query The query.
+		 * @return null No row: the table is missing.
+		 */
+		public function get_var( $query = null ) {
+			$this->reads[] = $query;
+			return null;
+		}
 
 		public function query( $query ) {
 			$this->queries[] = $query;
@@ -114,18 +132,6 @@ if ( ! class_exists( 'LockingWpdb' ) ) {
 				$GLOBALS['ctm_wp']['events'][] = 'release';
 			}
 			return 1;
-		}
-	}
-}
-
-/**
- * Define ABSPATH pointing at the test fixtures, so DatabaseTable::execute_table_updates()
- * can require its wp-admin/includes/upgrade.php stub.
- */
-if ( ! function_exists( 'ctm_define_test_abspath' ) ) {
-	function ctm_define_test_abspath(): void {
-		if ( ! defined( 'ABSPATH' ) ) {
-			define( 'ABSPATH', __DIR__ . '/fixtures/' );
 		}
 	}
 }

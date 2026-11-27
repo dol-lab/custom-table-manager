@@ -136,11 +136,35 @@ class DatabaseTest extends TestCase {
 		$this->assertSame( array(), $warnings );
 	}
 
-	public function test_constructor_warns_on_unsupported_update_value(): void {
-		// Closures are not supported by execute_table_updates().
+	/**
+	 * An invalid update fails at construction, not silently at run time.
+	 */
+	public function test_constructor_throws_on_unsupported_update_value(): void {
+		$this->expectException( TableConfigurationException::class );
+		$this->expectExceptionMessage( "version '1.1.0'" );
 		$this->make_table( array( 'updates' => array( '1.1.0' => fn() => null ) ) );
+	}
 
-		$this->assertTrue( $this->logger->hasWarningThatContains( "Update for version '1.1.0'" ) );
+	/**
+	 * An empty statement in a list is invalid too.
+	 */
+	public function test_constructor_throws_on_empty_statement_in_update_list(): void {
+		$this->expectException( TableConfigurationException::class );
+		$this->make_table( array( 'updates' => array( '1.1.0' => array( 'ALTER TABLE {name} ADD x INT', '' ) ) ) );
+	}
+
+	/**
+	 * The table throws without logging: whoever catches it logs it once.
+	 */
+	public function test_constructor_logs_no_error_when_throwing(): void {
+		try {
+			$this->make_table( array( 'create' => 123 ) );
+		} catch ( TableConfigurationException $e ) {
+			$errors = array_filter( $this->logger->records, fn( $r ) => 'error' === $r['level'] );
+			$this->assertSame( array(), $errors );
+			return;
+		}
+		$this->fail( 'Expected a TableConfigurationException.' );
 	}
 
 	// -------------------------------------------------------------------------
@@ -238,6 +262,39 @@ class DatabaseTest extends TestCase {
 		$this->assertSame( array(), $table->get_table_updates( '2.0.0', '2.0.0' ) );
 	}
 
+	/**
+	 * An update keyed above the new version waits until the version reaches it.
+	 */
+	public function test_get_table_updates_skips_versions_above_new_version(): void {
+		$table = $this->make_table(
+			array(
+				'updates' => array(
+					'1.1.0' => 'ALTER TABLE {name} ADD x INT',
+					'1.3.0' => 'ALTER TABLE {name} ADD y INT',
+				),
+			)
+		);
+
+		$this->assertSame( array( '1.1.0' ), $table->get_table_updates( '1.0.0', '1.2.0' ) );
+		$this->assertSame( array( '1.3.0' ), $table->get_table_updates( '1.2.0', '1.3.0' ) );
+	}
+
+	/**
+	 * PHP turns the key '2' into int 2, which version_compare() rejects under strict_types.
+	 */
+	public function test_get_table_updates_returns_numeric_keys_as_strings(): void {
+		$table = $this->make_table(
+			array(
+				'updates' => array(
+					'2'   => 'ALTER TABLE {name} ADD x INT',
+					'1.5' => 'ALTER TABLE {name} ADD y INT',
+				),
+			)
+		);
+
+		$this->assertSame( array( '1.5', '2' ), $table->get_table_updates( '1', '3' ) );
+	}
+
 	// -------------------------------------------------------------------------
 	// create_table / drop_table.
 	// -------------------------------------------------------------------------
@@ -269,6 +326,17 @@ class DatabaseTest extends TestCase {
 		$table->create_table();
 
 		$this->assertTrue( $this->logger->hasInfoThatContains( 'created successfully' ) );
+	}
+
+	/**
+	 * '_' in the table name is a LIKE wildcard: wp_things must not match wpXthings.
+	 */
+	public function test_create_table_escapes_like_wildcards(): void {
+		$wpdb = new \RecordingWpdb();
+
+		$this->make_table( array(), $wpdb )->create_table();
+
+		$this->assertStringContainsString( "LIKE 'wp\\_things'", $wpdb->reads[0] );
 	}
 
 	public function test_create_table_throws_when_existence_check_errors(): void {
@@ -312,22 +380,7 @@ class DatabaseTest extends TestCase {
 	// execute_table_updates.
 	// -------------------------------------------------------------------------
 
-	/**
-	 * @runInSeparateProcess
-	 * @preserveGlobalState disabled
-	 */
-	public function test_execute_table_updates_throws_without_abspath(): void {
-		$this->assertFalse( defined( 'ABSPATH' ) );
-
-		$table = $this->make_table( array( 'updates' => array( '1.1.0' => 'ALTER TABLE {name} ADD x INT' ) ) );
-
-		$this->expectException( TableOperationException::class );
-		$table->execute_table_updates( array( '1.1.0' ) );
-	}
-
 	public function test_execute_table_updates_runs_sql_with_name_replaced(): void {
-		\ctm_define_test_abspath();
-
 		$wpdb = new \RecordingWpdb();
 
 		$table = $this->make_table(
@@ -342,8 +395,6 @@ class DatabaseTest extends TestCase {
 	}
 
 	public function test_execute_table_updates_handles_create_action(): void {
-		\ctm_define_test_abspath();
-
 		// Default mock: get_var() -> null (missing), query() -> true (success).
 		$table = $this->make_table( array( 'updates' => array( '1.1.0' => 'create' ) ) );
 		$table->execute_table_updates( array( '1.1.0' ) );
@@ -351,9 +402,28 @@ class DatabaseTest extends TestCase {
 		$this->assertTrue( $this->logger->hasInfoThatContains( 'created successfully' ) );
 	}
 
-	public function test_execute_table_updates_runs_multiple_statements(): void {
-		\ctm_define_test_abspath();
+	/**
+	 * 'create' in a list runs in its place, and the other statements still run.
+	 */
+	public function test_execute_table_updates_runs_create_in_a_list_in_order(): void {
+		$wpdb = new \RecordingWpdb();
 
+		$table = $this->make_table(
+			array(
+				'updates' => array(
+					'1.1.0' => array( 'create', 'INSERT INTO {name} (name) VALUES (1)' ),
+				),
+			),
+			$wpdb
+		);
+		$table->execute_table_updates( array( '1.1.0' ) );
+
+		$this->assertCount( 2, $wpdb->queries );
+		$this->assertStringStartsWith( 'CREATE TABLE `wp_things`', $wpdb->queries[0] );
+		$this->assertSame( 'INSERT INTO `wp_things` (name) VALUES (1)', $wpdb->queries[1] );
+	}
+
+	public function test_execute_table_updates_runs_multiple_statements(): void {
 		$wpdb = new \RecordingWpdb();
 
 		$table = $this->make_table(
@@ -373,8 +443,6 @@ class DatabaseTest extends TestCase {
 	}
 
 	public function test_execute_table_updates_throws_on_query_failure(): void {
-		\ctm_define_test_abspath();
-
 		$table = $this->make_table(
 			array( 'updates' => array( '1.1.0' => 'ALTER TABLE {name} ADD x INT' ) ),
 			new \FailingWpdb()
@@ -385,8 +453,6 @@ class DatabaseTest extends TestCase {
 	}
 
 	public function test_execute_table_updates_skips_missing_definition(): void {
-		\ctm_define_test_abspath();
-
 		$table = $this->make_table( array( 'updates' => array( '1.1.0' => 'create' ) ) );
 		// Ask for a version with no definition -> warning, no throw.
 		$table->execute_table_updates( array( '9.9.9' ) );

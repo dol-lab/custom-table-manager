@@ -33,7 +33,7 @@ return array(
         )",
         'updates' => array(
             '1.1.0' => 'create', // Special keyword: table was introduced in this version.
-            '1.2.0' => array(    // One SQL string, or an array of them.
+            '1.2.0' => array(    // One SQL string, or a list of these (run in order, 'create' included).
                 'ALTER TABLE {name} MODIFY COLUMN `log_message` LONGTEXT',
                 'ALTER TABLE {name} ADD INDEX `log_type_idx` (`log_type`)',
             ),
@@ -43,7 +43,7 @@ return array(
 );
 ```
 
-**Keys:** `name` (string, required) — full prefixed table name · `columns` (array, required) — `['column' => 'SQL definition']` · `create` (string|false, required) — CREATE TABLE template, `false` disables creation · `updates` (array, optional) — `['version' => 'create'|SQL|SQL[]]`.
+**Keys:** `name` (string, required) — full prefixed table name · `columns` (array, required) — `['column' => 'SQL definition']` · `create` (string|false, required) — CREATE TABLE template, `false` disables creation · `updates` (array, optional) — `['version' => 'create'|SQL|list of these]`; any other value throws at construction.
 
 ### 2. Logging (optional)
 
@@ -61,7 +61,7 @@ $manager = new SchemaManager( $configs, $wpdb, new InterpolatingLogger( $logger 
 
 ### 3. Integrate with your plugin
 
-All operations throw on failure (`TableConfigurationException` during construction, `TableOperationException` during operations) — wrap them in `try...catch`.
+All operations throw on failure (`TableConfigurationException` during construction, `TableOperationException` during operations) — wrap them in `try...catch`. `SchemaManager` logs each failure once (level error) before it throws; `DatabaseTable` throws without logging, so log what you catch when you call it directly.
 
 ```php
 use DolLab\CustomTableManager\SchemaManager;
@@ -110,3 +110,4 @@ UpdateLock::run_once( $wpdb, 'myplugin_db_version', MYPLUGIN_VERSION, function (
 *   Uses direct `CREATE TABLE`/`ALTER TABLE` queries, not WordPress's `dbDelta` — ensure your SQL fits your target MySQL/MariaDB version.
 *   Run updates through `UpdateLock::run_once( $wpdb, $option, $new_version, $update, $logger )`. Every request compares the stored version at boot, so without it all requests that boot before the version is bumped run the update side by side (dozens on a deploy under traffic), and a second `ALTER` of a rename fails. It takes a MySQL `GET_LOCK` (freed when a request dies), reads the version again past the option cache, calls `$update( string|false $installed )` only if it is still behind, and stores `$new_version` when `$update` returns true. A request that waits over `UpdateLock::WAIT` (30 s) answers 503 with `Retry-After` instead of running new code against a schema still being updated.
 *   The version lives in a site option: network-wide on multisite, a regular option on single-site.
+*   An update runs when its version is above the installed one and at most the version being installed. One keyed above `MYPLUGIN_VERSION` waits until the version reaches it.

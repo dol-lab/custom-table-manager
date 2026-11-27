@@ -63,7 +63,15 @@ class SchemaManagerTest extends TestCase {
 		$this->assertArrayHasKey( 'wp_a', $manager->get_all_tables() );
 	}
 
+	/**
+	 * In its own process, so no other test has loaded a library class: the exception must
+	 * autoload on its own.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
 	public function test_constructor_throws_on_non_array_config(): void {
+		$this->assertFalse( class_exists( DatabaseTable::class, false ) );
 		$this->expectException( TableConfigurationException::class );
 		$this->make_manager( array( 'not-an-array' ) );
 	}
@@ -196,8 +204,6 @@ class SchemaManagerTest extends TestCase {
 	}
 
 	public function test_update_applies_due_updates(): void {
-		\ctm_define_test_abspath();
-
 		$wpdb = new \RecordingWpdb();
 
 		$config              = $this->config( 'wp_a' );
@@ -207,5 +213,25 @@ class SchemaManagerTest extends TestCase {
 
 		$this->assertNotEmpty( $wpdb->queries );
 		$this->assertTrue( $this->logger->hasInfoThatContains( 'Successfully applied updates for table' ) );
+	}
+
+	/**
+	 * The table throws, the manager logs it once and rethrows it.
+	 */
+	public function test_failed_update_is_logged_once(): void {
+		$config            = $this->config( 'wp_a' );
+		$config['updates'] = array( '1.5.0' => 'ALTER TABLE {name} ADD COLUMN x INT' );
+		$manager           = $this->make_manager( array( $config ), new \FailingWpdb() );
+
+		try {
+			$manager->update_table_version( '1.0.0', '2.0.0' );
+			$this->fail( 'Expected a TableOperationException.' );
+		} catch ( TableOperationException $e ) {
+			$this->assertStringContainsString( "version '1.5.0': boom", $e->getMessage() );
+		}
+
+		$errors = array_values( array_filter( $this->logger->records, fn( $r ) => 'error' === $r['level'] ) );
+		$this->assertCount( 1, $errors );
+		$this->assertSame( $e->getMessage(), $errors[0]['message'] );
 	}
 }

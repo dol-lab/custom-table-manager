@@ -13,13 +13,11 @@ namespace DolLab\CustomTableManager;
 
 use Exception;
 use Psr\Log\LoggerInterface;
-use DolLab\CustomTableManager\DatabaseTable;
-use DolLab\CustomTableManager\LoggerErrorLog;
-use DolLab\CustomTableManager\TableConfigurationException;
-use DolLab\CustomTableManager\TableOperationException;
 
 /**
  * Orchestrates database operations (install, update, uninstall) across multiple tables.
+ *
+ * Logs each failure once, then throws it.
  */
 class SchemaManager {
 
@@ -43,9 +41,8 @@ class SchemaManager {
 	 *
 	 * @param array<int, array<string, mixed>> $table_configs An array of table configuration arrays.
 	 * @param \wpdb                            $wpdb          WordPress database abstraction object.
-	 * @param LoggerInterface|null             $logger        Optional PSR-3 logger instance. Defaults to NullLogger.
-	 * @throws TableConfigurationException If any table configuration is invalid during DatabaseTable instantiation.
-	 * @throws Exception If a non-configuration related error occurs during initialization.
+	 * @param LoggerInterface|null             $logger        Optional PSR-3 logger instance. Defaults to LoggerErrorLog, wrapped in InterpolatingLogger.
+	 * @throws TableConfigurationException If any table configuration is invalid.
 	 */
 	public function __construct( array $table_configs, \wpdb $wpdb, ?LoggerInterface $logger = null ) {
 		// Injected loggers receive raw PSR-3 records (message + context) untouched; per PSR-3,
@@ -55,32 +52,22 @@ class SchemaManager {
 		$this->logger->info( 'Initializing Database Manager.', array( 'table_count' => count( $table_configs ) ) );
 
 		foreach ( $table_configs as $index => $config ) {
-			if ( ! is_array( $config ) ) {
-				$error_msg = "Invalid table configuration at index $index - expected array, got " . gettype( $config ) . '.';
-				$this->logger->error( $error_msg );
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new TableConfigurationException( $error_msg ); // Use specific exception.
-			}
 			try {
-				$table_object = new DatabaseTable( $config, $wpdb, $this->logger );
-				$table_name   = $table_object->name;
-				if ( isset( $this->tables[ $table_name ] ) ) {
-					// Handle duplicate table names in config if necessary.
-					$this->logger->warning( "Duplicate table name configuration found: '$table_name'. Overwriting previous definition.", array( 'table' => $table_name ) );
+				if ( ! is_array( $config ) ) {
+					throw new TableConfigurationException( 'expected array, got ' . gettype( $config ) . '.' );
 				}
-				$this->tables[ $table_name ] = $table_object;
-				$this->logger->debug( 'Loaded configuration for table.', array( 'table' => $table_name ) );
+				$table_object = new DatabaseTable( $config, $wpdb, $this->logger );
 			} catch ( TableConfigurationException $e ) {
-				$error_msg = "Configuration error for table at index $index ('" . ( $config['name'] ?? 'UNKNOWN' ) . "'): " . $e->getMessage();
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+				$error_msg = "Invalid table configuration at index $index: " . $e->getMessage();
+				$this->logger->error( $error_msg );
 				throw new TableConfigurationException( $error_msg, 0, $e );
-			} catch ( Exception $e ) {
-				// Catch any other unexpected exceptions during DatabaseTable instantiation.
-				$error_msg = "Unexpected error initializing table at index $index ('" . ( $config['name'] ?? 'UNKNOWN' ) . "'): " . $e->getMessage();
-				$this->logger->error( $error_msg, array( 'exception' => $e ) );
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new Exception( $error_msg, 0, $e );
 			}
+			$table_name = $table_object->name;
+			if ( isset( $this->tables[ $table_name ] ) ) {
+				$this->logger->warning( "Duplicate table name configuration found: '$table_name'. Overwriting previous definition.", array( 'table' => $table_name ) );
+			}
+			$this->tables[ $table_name ] = $table_object;
+			$this->logger->debug( 'Loaded configuration for table.', array( 'table' => $table_name ) );
 		}
 		$this->logger->debug( 'Database Manager initialized successfully.' );
 	}
@@ -119,23 +106,7 @@ class SchemaManager {
 		foreach ( $this->tables as $table_name => $table_object ) {
 			$context = array( 'table' => $table_name );
 			$this->logger->debug( 'Processing install for table.', $context );
-			try {
-				$table_object->create_table();
-				// Log success for this table (create_table logs details).
-				$this->logger->debug( 'Install check/creation completed for table.', $context );
-			} catch ( TableOperationException $e ) {
-				// Error is already logged by create_table.
-				$error_msg = "Installation failed for table '{$table_name}': " . $e->getMessage();
-				$this->logger->error( $error_msg, $context );
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new TableOperationException( $error_msg, 0, $e );
-			} catch ( Exception $e ) {
-				// Catch any other unexpected exceptions.
-				$error_msg = "Unexpected error during installation of table '{$table_name}': " . $e->getMessage();
-				$this->logger->error( $error_msg, array_merge( $context, array( 'exception' => $e ) ) );
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new TableOperationException( $error_msg, 0, $e ); // Wrap in TableOperationException.
-			}
+			$this->run_step( 'installation', $context, array( $table_object, 'create_table' ) );
 		}
 
 		// If loop completes without exceptions, installation was successful.
@@ -163,25 +134,7 @@ class SchemaManager {
 		foreach ( array_reverse( $this->tables ) as $table_name => $table_object ) {
 			$context = array( 'table' => $table_name );
 			$this->logger->debug( 'Processing uninstall for table.', $context );
-			try {
-				// drop_table() now returns void and throws TableOperationException on failure.
-				$table_object->drop_table();
-				// Log success for this table (drop_table logs details).
-				$this->logger->debug( 'Uninstall completed for table.', $context );
-			} catch ( TableOperationException $e ) {
-				// Error is already logged by drop_table.
-				$error_msg = "Uninstallation failed for table '{$table_name}': " . $e->getMessage();
-				$this->logger->error( $error_msg, $context );
-				// Re-throw the exception to halt the uninstallation process.
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new TableOperationException( $error_msg, 0, $e );
-			} catch ( Exception $e ) {
-				// Catch any other unexpected exceptions.
-				$error_msg = "Unexpected error during uninstallation of table '{$table_name}': " . $e->getMessage();
-				$this->logger->error( $error_msg, array_merge( $context, array( 'exception' => $e ) ) );
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new TableOperationException( $error_msg, 0, $e ); // Wrap in TableOperationException.
-			}
+			$this->run_step( 'uninstallation', $context, array( $table_object, 'drop_table' ) );
 		}
 
 		// If loop completes without exceptions, uninstallation was successful.
@@ -230,26 +183,34 @@ class SchemaManager {
 
 			$this->logger->info( 'Found updates to apply for table.', array_merge( $table_context, array( 'versions' => $updates_due ) ) );
 
-			try {
-				// Execute the updates for the identified versions.
-				$table_object->execute_table_updates( $updates_due );
-				$this->logger->info( 'Successfully applied updates for table.', $table_context );
-			} catch ( TableOperationException $e ) {
-				$error_msg = "Update failed for table '{$table_name}': " . $e->getMessage();
-				$this->logger->error( $error_msg, $table_context );
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new TableOperationException( $error_msg, 0, $e );
-			} catch ( Exception $e ) {
-				// Catch any other unexpected exceptions.
-				$error_msg = "Unexpected error during update of table '{$table_name}': " . $e->getMessage();
-				$this->logger->error( $error_msg, array_merge( $table_context, array( 'exception' => $e ) ) );
-				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-				throw new TableOperationException( $error_msg, 0, $e ); // Wrap in TableOperationException.
-			}
+			$this->run_step( 'update', $table_context, fn() => $table_object->execute_table_updates( $updates_due ) );
+			$this->logger->info( 'Successfully applied updates for table.', $table_context );
 		}
 
 		// If loop completes without exceptions, update was successful.
 		$this->logger->info( 'Update process completed successfully for all tables.', $context );
+	}
+
+	/**
+	 * Run one table's step, logging a failure once.
+	 *
+	 * @param string               $step    The step, for the message of an unexpected exception.
+	 * @param array<string, mixed> $context Log context, with the 'table'.
+	 * @param callable             $run     Runs the step.
+	 * @return void
+	 * @throws TableOperationException If the step fails.
+	 */
+	private function run_step( string $step, array $context, callable $run ): void {
+		try {
+			$run();
+		} catch ( TableOperationException $e ) {
+			$this->logger->error( $e->getMessage(), $context );
+			throw $e;
+		} catch ( Exception $e ) {
+			$error_msg = "Unexpected error during $step of table '{$context['table']}': " . $e->getMessage();
+			$this->logger->error( $error_msg, $context + array( 'exception' => $e ) );
+			throw new TableOperationException( $error_msg, 0, $e );
+		}
 	}
 
 	/**
@@ -263,7 +224,6 @@ class SchemaManager {
 		if ( ! isset( $this->tables[ $table_name ] ) ) {
 			$error_msg = "Table object not found in manager for table name: '{$table_name}'.";
 			$this->logger->error( $error_msg, array( 'table' => $table_name ) );
-			// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 			throw new TableConfigurationException( $error_msg );
 		}
 		return $this->tables[ $table_name ];

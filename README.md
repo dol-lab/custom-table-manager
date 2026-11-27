@@ -65,6 +65,7 @@ All operations throw on failure (`TableConfigurationException` during constructi
 
 ```php
 use DolLab\CustomTableManager\SchemaManager;
+use DolLab\CustomTableManager\UpdateLock;
 
 // Activation:
 register_activation_hook( __FILE__, function () use ( $logger ) {
@@ -72,23 +73,25 @@ register_activation_hook( __FILE__, function () use ( $logger ) {
     try {
         $configs = require __DIR__ . '/config/database-tables.php';
         ( new SchemaManager( $configs, $wpdb, $logger ) )->install();
-        update_option( 'myplugin_db_version', MYPLUGIN_VERSION );
+        update_site_option( 'myplugin_db_version', MYPLUGIN_VERSION );
     } catch ( \Exception $e ) {
         $logger->critical( 'Activation failed: ' . $e->getMessage() );
     }
 } );
 
-// Update check (e.g. on 'plugins_loaded'):
-$installed = get_option( 'myplugin_db_version', '0.0.0' );
-if ( version_compare( $installed, MYPLUGIN_VERSION, '<' ) ) {
+// Update check (e.g. on 'plugins_loaded'), one request at a time (see Notes):
+UpdateLock::run_once( $wpdb, 'myplugin_db_version', MYPLUGIN_VERSION, function ( $installed ) use ( $configs, $wpdb, $logger ) {
+    if ( false === $installed ) {
+        return false; // Not installed yet: activation does that.
+    }
     try {
-        $manager = new SchemaManager( $configs, $wpdb, $logger );
-        $manager->update_table_version( $installed, MYPLUGIN_VERSION );
-        update_option( 'myplugin_db_version', MYPLUGIN_VERSION );
+        ( new SchemaManager( $configs, $wpdb, $logger ) )->update_table_version( $installed, MYPLUGIN_VERSION );
+        return true; // Stores MYPLUGIN_VERSION.
     } catch ( \Exception $e ) {
         $logger->critical( 'DB update failed: ' . $e->getMessage() );
+        return false;
     }
-}
+}, $logger );
 
 // Uninstall hook: ( new SchemaManager( $configs, $wpdb, $logger ) )->uninstall();
 ```
@@ -105,4 +108,5 @@ if ( version_compare( $installed, MYPLUGIN_VERSION, '<' ) ) {
 ### Notes
 
 *   Uses direct `CREATE TABLE`/`ALTER TABLE` queries, not WordPress's `dbDelta` — ensure your SQL fits your target MySQL/MariaDB version.
-*   Store the installed schema version in `wp_options` (see example) so updates apply exactly once.
+*   Run updates through `UpdateLock::run_once( $wpdb, $option, $new_version, $update, $logger )`. Every request compares the stored version at boot, so without it all requests that boot before the version is bumped run the update side by side (dozens on a deploy under traffic), and a second `ALTER` of a rename fails. It takes a MySQL `GET_LOCK` (freed when a request dies), reads the version again past the option cache, calls `$update( string|false $installed )` only if it is still behind, and stores `$new_version` when `$update` returns true. A request that waits over `UpdateLock::WAIT` (30 s) answers 503 with `Retry-After` instead of running new code against a schema still being updated.
+*   The version lives in a site option: network-wide on multisite, a regular option on single-site.

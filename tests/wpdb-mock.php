@@ -79,6 +79,46 @@ if ( ! class_exists( 'FailingWpdb' ) ) {
 }
 
 /**
+ * wpdb mock for UpdateLock: answers GET_LOCK with $lock_result and the version read with $stored,
+ * and logs each step to $GLOBALS['ctm_wp']['events'] (see wp-functions-mock.php).
+ */
+if ( ! class_exists( 'LockingWpdb' ) ) {
+	class LockingWpdb extends wpdb {
+		public $dbname      = 'wordpress';
+		public $base_prefix = 'wp_';
+		public $sitemeta    = 'wp_sitemeta';
+		public $options     = 'wp_options';
+
+		/** @var string|null '1' got the lock, '0' timed out, null failed. */
+		public $lock_result = '1';
+
+		/** @var string|null The version in the database, null when there is none. */
+		public $stored = null;
+
+		/** @var string[] The lock name and read query seen last. */
+		public $last = array();
+
+		public function get_var( $query = null ) {
+			if ( preg_match( "/GET_LOCK\( '([^']+)'/", $query, $m ) ) {
+				$GLOBALS['ctm_wp']['events'][] = 'lock';
+				$this->last['lock']            = $m[1];
+				return $this->lock_result;
+			}
+			$GLOBALS['ctm_wp']['events'][] = 'read';
+			$this->last['read']            = $query;
+			return $this->stored;
+		}
+
+		public function query( $query ) {
+			if ( str_contains( $query, 'RELEASE_LOCK' ) ) {
+				$GLOBALS['ctm_wp']['events'][] = 'release';
+			}
+			return 1;
+		}
+	}
+}
+
+/**
  * Define ABSPATH pointing at the test fixtures, so DatabaseTable::execute_table_updates()
  * can require its wp-admin/includes/upgrade.php stub.
  */
